@@ -127,11 +127,18 @@ const db = {
     } catch { return []; }
   },
   async insertLog(log) {
-    const res = await fetch(SUPABASE_URL+"/rest/v1/load_logs", {
-      method:"POST", headers:{...AH(),"Content-Type":"application/json","Prefer":"return=representation"},
-      body: JSON.stringify(log)
-    });
-    return res.ok;
+    try{
+      const res = await fetch(SUPABASE_URL+"/rest/v1/load_logs", {
+        method:"POST", headers:{...AH(),"Content-Type":"application/json","Prefer":"return=representation"},
+        body: JSON.stringify(log)
+      });
+      if(!res.ok){
+        const err = await res.text();
+        console.error("insertLog failed:", res.status, err);
+        return false;
+      }
+      return true;
+    }catch(e){console.error("insertLog error:",e);return false;}
   },
   async deleteLog(id) {
     const res = await fetch(SUPABASE_URL+"/rest/v1/load_logs?id=eq."+id, {
@@ -189,6 +196,31 @@ const store = {
 };
 
 const slug = n => n.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/(^-|-$)/g,"");
+
+function resizeAttachment(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        // Max 1200px, 70% quality for tickets - good enough to read, small enough to store
+        const maxDim = 1200;
+        const scale = Math.min(maxDim/img.width, maxDim/img.height, 1);
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width*scale);
+        c.height = Math.round(img.height*scale);
+        const ctx = c.getContext("2d");
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img,0,0,c.width,c.height);
+        resolve(c.toDataURL("image/jpeg",0.70));
+      };
+      img.onerror = reject;
+      img.src = ev.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
 
 function addWatermark(canvas) {
   const ctx = canvas.getContext("2d");
@@ -840,7 +872,12 @@ function LoadLogTab({eqId, logs, newLog, setNewLog, savingLog, setSavingLog, loa
     if(!eqId){onToast("Save equipment first");return;}
     if(!newLog.haul_date){onToast("Date required");return;}
     setSavingLog(true);
-    await db.insertLog({...newLog,equipment_id:eqId,permits_required:newLog.permits_required===true||newLog.permits_required==="true"});
+    const ok = await db.insertLog({...newLog,equipment_id:eqId,permits_required:newLog.permits_required===true||newLog.permits_required==="true"});
+    if(!ok){
+      onToast("Save failed — check Supabase policies");
+      setSavingLog(false);
+      return;
+    }
     await loadLogs(eqId);
     setNewLog(EMPTY);
     setAddingLog(false);
@@ -877,14 +914,19 @@ function LoadLogTab({eqId, logs, newLog, setNewLog, savingLog, setSavingLog, loa
               <textarea style={{...SI2,minHeight:80,resize:"vertical"}} value={newLog.notes} onChange={e=>setNewLog(l=>({...l,notes:e.target.value}))} placeholder="Anything worth noting about this haul..."/>
             </div>
             <div style={{gridColumn:"1/-1"}}>
-              <label style={LB2}>Weigh Station Ticket (PDF or photo)</label>
-              <input type="file" accept="image/*,.pdf" style={{...SI2,padding:"6px"}} onChange={async e=>{
+              <label style={LB2}>Weigh Station Ticket (photo only — max 2MB)</label>
+              <input type="file" accept="image/*" style={{...SI2,padding:"6px"}} onChange={async e=>{
                 const file=e.target.files?.[0];if(!file)return;
-                const b64=await resizeToBase64(file);
-                setNewLog(l=>({...l,attachment_url:b64}));
-                onToast("Attachment ready");
+                if(file.size>5*1024*1024){onToast("File too large — use a photo under 5MB");return;}
+                try{
+                  const b64=await resizeAttachment(file);
+                  const sizeKB = Math.round(b64.length*0.75/1024);
+                  if(sizeKB>800){onToast("Photo still too large after compression — try a smaller image");return;}
+                  setNewLog(l=>({...l,attachment_url:b64}));
+                  onToast("Ticket attached ("+sizeKB+"KB)");
+                }catch(e){onToast("Error processing image");}
               }}/>
-              {newLog.attachment_url&&<div style={{fontSize:10,color:"#22c55e",fontFamily:"sans-serif",marginTop:4}}>✓ Attachment ready</div>}
+              {newLog.attachment_url&&<div style={{fontSize:10,color:"#22c55e",fontFamily:"sans-serif",marginTop:4}}>✓ Ticket attached</div>}
             </div>
           </div>
           <div style={{marginTop:14}}>
